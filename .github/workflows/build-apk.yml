@@ -23,14 +23,14 @@ jobs:
         run: |
           flutter create --platforms=android --project-name gym_log --org com.vires app
           rm -rf app/lib app/assets
-          cp -r vires_update/lib app/lib
-          cp -r vires_update/assets app/assets
+          cp -r lib app/lib
+          cp -r assets app/assets
           mkdir -p app/assets/sounds
           if [ -f timer.mp3 ]; then cp timer.mp3 app/assets/sounds/timer.mp3; echo "Custom timer sound added"; fi
-          cp -r vires_update/android_overlay/res/. app/android/app/src/main/res/
+          cp -r android_overlay/res/. app/android/app/src/main/res/
           cd app
           flutter pub add table_calendar shared_preferences fl_chart flutter_ringtone_player vibration audioplayers
-          python3 ../vires_update/tools/android_setup.py .
+          python3 ../tools/android_setup.py .
 
       - name: Force compileSdk 35 on all plugins
         run: |
