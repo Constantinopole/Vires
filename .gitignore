@@ -11,6 +11,9 @@ build/
 *.aab
 *.jks
 *.keystore
+*.p12
+vires-signing-key/
+VIRES_KEY*.txt
 key.properties
 
 # Editors and systems

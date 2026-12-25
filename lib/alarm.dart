@@ -21,6 +21,7 @@ Future<bool> hasCustomSound() async {
 /// Rings the phone and vibrates. Uses your own sound if the app has one,
 /// otherwise the phone's alarm sound. On a computer these do nothing, and that is fine.
 Future<void> ringAndVibrate() async {
+  _ring++;
   try {
     await Vibration.vibrate(pattern: [0, 400, 200, 400, 200, 600]);
   } catch (_) {
@@ -31,7 +32,7 @@ Future<void> ringAndVibrate() async {
       await _player.stop();
       await _player.setReleaseMode(ReleaseMode.stop);
       await _player.play(AssetSource('sounds/timer.mp3'));
-      Future.delayed(const Duration(seconds: 12), stopRing); // never ring for too long
+      _stopAfter(const Duration(seconds: 12)); // never ring for too long
       return;
     } catch (_) {}
   }
@@ -43,8 +44,22 @@ Future<void> ringAndVibrate() async {
       volume: 1.0,
       asAlarm: true,
     );
-    Future.delayed(const Duration(seconds: 4), stopRing);
+    _stopAfter(const Duration(seconds: 4));
   } catch (_) {}
+}
+
+/// A short signal between rounds.
+Future<void> ringShort() async {
+  await ringAndVibrate();
+  _stopAfter(const Duration(milliseconds: 1200));
+}
+
+int _ring = 0; // so an old ring's stop never cuts off a newer one
+void _stopAfter(Duration d) {
+  final mine = _ring;
+  Future.delayed(d, () {
+    if (_ring == mine) stopRing();
+  });
 }
 
 Future<void> stopRing() async {

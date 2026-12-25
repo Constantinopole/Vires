@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:table_calendar/table_calendar.dart';
 import 'models.dart';
 import 'alarm.dart';
+import 'autobackup.dart';
+import 'phone.dart';
 import 'progress.dart';
+import 'rounds_sheet.dart';
 import 'settings.dart';
 import 'share.dart';
 import 'timer_sheet.dart';
@@ -27,14 +30,14 @@ Widget softCard({required Widget child, EdgeInsets margin = const EdgeInsets.onl
       child: child,
     );
 
-Future<bool> confirm(BuildContext context, String message) async {
+Future<bool> confirm(BuildContext context, String message, {String action = 'Delete'}) async {
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       content: Text(message),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(action)),
       ],
     ),
   );
@@ -72,7 +75,7 @@ Future<void> startSession(BuildContext context, DateTime date, {Routine? routine
   if (choice == null || !context.mounted) return;
   final d = DateTime(date.year, date.month, date.day);
   final session = choice == 'empty'
-      ? Session(id: newId(), date: d, name: 'Workout', items: [])
+      ? Session(id: newId(), date: d, created: DateTime.now(), name: 'Workout', items: [])
       : store.sessionFromRoutine(store.routines.firstWhere((r) => r.id == choice), d);
   store.addSession(session);
   Navigator.push(context, MaterialPageRoute(builder: (_) => SessionScreen(session: session)));
@@ -126,6 +129,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
   DateTime focused = DateTime.now();
   DateTime selected = DateTime.now();
 
+  Widget _warning(String text) => softCard(
+        child: ListTile(
+          leading: const Icon(Icons.warning_amber_rounded, color: Color(0xFFB45309)),
+          title: Text(text, style: const TextStyle(fontSize: 14)),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -147,6 +159,11 @@ class _CalendarScreenState extends State<CalendarScreen> {
             label: const Text('Add session'),
           ),
           body: ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 96), children: [
+            if (store.damaged)
+              _warning('Your saved data could not be read, so Vires started fresh. '
+                  'If you have a backup, restore it in Settings.'),
+            if (autoBackup.error != null)
+              _warning('The last automatic backup failed. Choose the backup folder again in Settings.'),
             softCard(
               child: TableCalendar<Session>(
                 firstDay: DateTime.utc(2020, 1, 1),
@@ -225,7 +242,17 @@ class _SessionScreenState extends State<SessionScreen> {
     return ms <= 0 ? 0 : (ms + 999) ~/ 1000;
   }
 
+  @override
+  void initState() {
+    super.initState();
+    alerts.add(this, () {
+      final end = _restEnd;
+      return [if (end != null && !_restDone) (at: end, text: 'Rest over: $_restName')];
+    });
+  }
+
   void startRest(int secs, String name) {
+    askForAlerts();
     _timer?.cancel();
     _restEnd = DateTime.now().add(Duration(seconds: secs));
     _restName = name;
@@ -234,7 +261,7 @@ class _SessionScreenState extends State<SessionScreen> {
       if (!mounted) return;
       if (_remaining == 0 && !_restDone) {
         _restDone = true;
-        ringAndVibrate();
+        if (alerts.appShouldRing(_restEnd!)) ringAndVibrate();
       }
       setState(() {});
     });
@@ -261,6 +288,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
   @override
   void dispose() {
+    alerts.remove(this);
     stopRing();
     _timer?.cancel();
     super.dispose();
@@ -319,6 +347,25 @@ class _SessionScreenState extends State<SessionScreen> {
     final target = !sets.every((l) => l.done);
     for (final l in sets) {
       l.done = target;
+    }
+    store.save();
+    setState(() {});
+  }
+
+  /// Rounds timer: every finished round ticks one set, and adds a set if there are not enough.
+  Future<void> runRounds(SessionExercise it) async {
+    final e = store.ex(it.exerciseId);
+    final open = it.sets.where((l) => !l.done).length;
+    stopRest();
+    final done = await showRoundsTimer(context, e.name, open == 0 ? 10 : open);
+    if (done == null || !mounted) return;
+    for (var i = 0; i < done; i++) {
+      final next = it.sets.indexWhere((l) => !l.done);
+      if (next >= 0) {
+        it.sets[next].done = true;
+      } else {
+        it.sets.add((it.sets.isEmpty ? SetLog() : it.sets.last.copy())..done = true);
+      }
     }
     store.save();
     setState(() {});
@@ -392,6 +439,7 @@ class _SessionScreenState extends State<SessionScreen> {
             PopupMenuButton<String>(
               onSelected: (v) {
                 if (v == 'tick') tickAll(only: it);
+                if (v == 'rounds') runRounds(it);
                 if (v == 'remove') {
                   s.items.remove(it);
                   store.save();
@@ -399,6 +447,7 @@ class _SessionScreenState extends State<SessionScreen> {
                 }
               },
               itemBuilder: (_) => const [
+                PopupMenuItem(value: 'rounds', child: Text('Rounds timer')),
                 PopupMenuItem(value: 'tick', child: Text('Tick or untick all sets')),
                 PopupMenuItem(value: 'remove', child: Text('Remove exercise')),
               ],
@@ -426,6 +475,19 @@ class _SessionScreenState extends State<SessionScreen> {
                 ]),
               ),
             ),
+            if (e.category == 'Kettlebell')
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => runRounds(it),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 4),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.repeat, size: 16, color: accent),
+                    SizedBox(width: 4),
+                    Text('Rounds', style: TextStyle(color: accent, fontSize: 13, fontWeight: FontWeight.w600)),
+                  ]),
+                ),
+              ),
           ]),
           const SizedBox(height: 8),
           for (var i = 0; i < it.sets.length; i++)
@@ -809,32 +871,79 @@ class _ExercisesScreenState extends State<ExercisesScreen> {
       ),
     );
     if (ok != true || name.text.trim().isEmpty) return;
-    store.addExercise(Exercise(id: newId(), name: name.text.trim(), category: cat, type: type));
+    // one you deleted earlier comes back with its history
+    final key = nameKey(name.text);
+    final old = store.exercises.where((e) => e.hidden && e.type == type && nameKey(e.name) == key);
+    if (old.isNotEmpty) {
+      old.first
+        ..hidden = false
+        ..category = cat;
+      store.save();
+      return;
+    }
+    store.addExercise(Exercise(
+        id: newId(), name: name.text.trim(), category: cat, type: type, step: cat == 'Kettlebell' ? 4 : 2.5));
   }
 
-  Future<void> editStep(Exercise e) async {
-    final ctrl = TextEditingController(text: fmt(e.step));
-    final ok = await showDialog<bool>(
+  /// Every exercise has a load step. Your own can also be renamed, moved or deleted.
+  Future<void> editExercise(Exercise e) async {
+    final own = !isBuiltIn(e);
+    final name = TextEditingController(text: e.name);
+    final step = TextEditingController(text: fmt(e.step));
+    var cat = e.category;
+    final what = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(e.name),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(
-              labelText: 'Load / deload step', suffixText: 'kg', helperText: 'Used by the Load and Deload buttons'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(own ? 'Edit exercise' : e.name),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              if (own) ...[
+                TextField(controller: name, decoration: const InputDecoration(labelText: 'Name')),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: cat,
+                  decoration: const InputDecoration(labelText: 'Category'),
+                  items: [for (final x in categories) DropdownMenuItem(value: x, child: Text(x))],
+                  onChanged: (v) => setD(() => cat = v!),
+                ),
+                const SizedBox(height: 12),
+              ],
+              TextField(
+                controller: step,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                    labelText: 'Load / deload step',
+                    suffixText: 'kg',
+                    helperText: 'Used by the Load and Deload buttons'),
+              ),
+            ]),
+          ),
+          actions: [
+            if (own) TextButton(onPressed: () => Navigator.pop(ctx, 'delete'), child: const Text('Delete')),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, 'save'), child: const Text('Save')),
+          ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
-        ],
       ),
     );
-    final v = double.tryParse(ctrl.text.replaceAll(',', '.'));
-    if (ok == true && v != null && v > 0) {
-      e.step = v;
-      store.save();
+    if (what == 'delete') {
+      if (!mounted) return;
+      final used = store.workoutsWith(e) > 0 || store.routinesWith(e) > 0;
+      final message = used
+          ? 'Delete "${e.name}"? It leaves this list. Workouts and routines that use it keep it.'
+          : 'Delete "${e.name}"?';
+      if (await confirm(context, message)) store.deleteExercise(e);
+      return;
     }
+    if (what != 'save') return;
+    final v = double.tryParse(step.text.replaceAll(',', '.'));
+    if (v != null && v > 0) e.step = v;
+    if (own) {
+      if (name.text.trim().isNotEmpty) e.name = name.text.trim();
+      e.category = cat;
+    }
+    store.save();
   }
 
   @override
@@ -845,7 +954,8 @@ class _ExercisesScreenState extends State<ExercisesScreen> {
         final q = query.toLowerCase();
         final children = <Widget>[];
         for (final cat in categories) {
-          final list = store.exercises.where((e) => e.category == cat && e.name.toLowerCase().contains(q)).toList();
+          final list =
+              store.visibleExercises.where((e) => e.category == cat && e.name.toLowerCase().contains(q)).toList();
           if (list.isEmpty) continue;
           children.add(Padding(
             padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
@@ -859,7 +969,7 @@ class _ExercisesScreenState extends State<ExercisesScreen> {
                 title: Text(e.name, style: const TextStyle(fontWeight: FontWeight.w500)),
                 subtitle: Text(typeLabel(e.type)),
                 trailing: widget.picking ? null : Text('step ${fmt(e.step)} kg', style: const TextStyle(color: greyText)),
-                onTap: () => widget.picking ? Navigator.pop(context, e) : editStep(e),
+                onTap: () => widget.picking ? Navigator.pop(context, e) : editExercise(e),
               ),
             ));
           }
@@ -1017,6 +1127,7 @@ class _RoutineEditorScreenState extends State<RoutineEditorScreen> {
     double n(TextEditingController c) => double.tryParse(c.text.replaceAll(',', '.')) ?? 0;
     i.sets = max(1, n(sets).round());
     i.reps = n(reps).round();
+    if (n(weight) != i.weight) i.weightEdited = DateTime.now(); // your new weight wins over the last workout
     i.weight = n(weight);
     i.meters = n(meters);
     i.secs = t == ExType.cardio ? (n(time) * 60).round() : n(time).round();

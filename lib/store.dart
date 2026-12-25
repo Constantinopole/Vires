@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'backup.dart';
 import 'models.dart';
 
 final store = Store();
@@ -39,6 +40,18 @@ const _library = <(String, String, ExType)>[
   ('Plank', 'Core', _t), ('Side Plank', 'Core', _t), ('Dead Bug', 'Core', _b), ('Crunches', 'Core', _b),
   ('Hanging Leg Raise', 'Core', _b), ('Cable Crunch', 'Core', _w), ('Russian Twist', 'Core', _p),
   ('Ab Wheel Rollout', 'Core', _b), ('Bird Dog', 'Core', _b),
+  // Kettlebell
+  ('Kettlebell Swing', 'Kettlebell', _w), ('One-Arm Kettlebell Swing', 'Kettlebell', _w),
+  ('Kettlebell Clean', 'Kettlebell', _w), ('Kettlebell Snatch', 'Kettlebell', _w),
+  ('Kettlebell High Pull', 'Kettlebell', _w), ('Kettlebell Deadlift', 'Kettlebell', _w),
+  ('Kettlebell Single-Leg Deadlift', 'Kettlebell', _w), ('Kettlebell Press', 'Kettlebell', _w),
+  ('Kettlebell Push Press', 'Kettlebell', _w), ('Kettlebell Clean and Press', 'Kettlebell', _w),
+  ('Kettlebell Clean and Jerk', 'Kettlebell', _w), ('Kettlebell Thruster', 'Kettlebell', _w),
+  ('Turkish Get-Up', 'Kettlebell', _w), ('Kettlebell Windmill', 'Kettlebell', _w),
+  ('Kettlebell Halo', 'Kettlebell', _w), ('Kettlebell Front Squat', 'Kettlebell', _w),
+  ('Kettlebell Row', 'Kettlebell', _w), ('Kettlebell Renegade Row', 'Kettlebell', _w),
+  ('Suitcase Carry', 'Kettlebell', _k), ('Kettlebell Rack Carry', 'Kettlebell', _k),
+  ('Kettlebell Overhead Carry', 'Kettlebell', _k),
   // Cardio
   ('Stationary Bike', 'Cardio', _c), ('Elliptical', 'Cardio', _c), ('Incline Treadmill Walk', 'Cardio', _c),
   ('Treadmill Run', 'Cardio', _c), ('Rowing Machine', 'Cardio', _c), ('Swimming', 'Cardio', _c),
@@ -61,9 +74,15 @@ List<Exercise> _seedExercises() => [
           name: name,
           category: cat,
           type: type,
-          step: _bigStep.contains(name) ? 5 : (_smallStep.contains(name) ? 1.25 : 2.5),
+          // kettlebells usually go up 4 kg at a time
+          step: cat == 'Kettlebell' ? 4 : (_bigStep.contains(name) ? 5 : (_smallStep.contains(name) ? 1.25 : 2.5)),
         ),
     ];
+
+final _libraryIds = {for (final (name, _, _) in _library) slug(name)};
+
+/// True for exercises that come with the app. The rest are yours, and you can rename or delete them.
+bool isBuiltIn(Exercise e) => _libraryIds.contains(e.id);
 
 // ---------------------------------------------------------------------------
 // Your program (Monday, Tuesday, Thursday, Friday) as ready-made routines.
@@ -106,7 +125,33 @@ List<Routine> _seedRoutines() => [
         _r('Shoulder Wall Slides', 2, reps: 10),
         _r('Supported Deep Squat Hold', 2, secs: 20),
       ]),
+      ..._kettlebellRoutines(),
     ];
+
+/// For one-arm lifts, the reps are for each side.
+List<Routine> _kettlebellRoutines() => [
+      Routine(id: 'kb_swings', name: 'Kettlebell: Swings and get-ups', items: [
+        _r('Kettlebell Halo', 2, reps: 8, weight: 8),
+        _r('Kettlebell Swing', 10, reps: 10, weight: 16),
+        _r('Turkish Get-Up', 5, reps: 1, weight: 12),
+      ]),
+      Routine(id: 'kb_full', name: 'Kettlebell: Full body', items: [
+        _r('Kettlebell Clean and Press', 4, reps: 5, weight: 16),
+        _r('Kettlebell Front Squat', 4, reps: 8, weight: 16),
+        _r('Kettlebell Row', 3, reps: 10, weight: 16),
+        _r('One-Arm Kettlebell Swing', 4, reps: 10, weight: 16),
+        _r('Suitcase Carry', 3, meters: 30, weight: 16),
+      ]),
+      Routine(id: 'kb_cond', name: 'Kettlebell: Conditioning', items: [
+        _r('Kettlebell Snatch', 5, reps: 5, weight: 12),
+        _r('Kettlebell Thruster', 4, reps: 8, weight: 12),
+        _r('Kettlebell High Pull', 4, reps: 10, weight: 12),
+        _r('Kettlebell Renegade Row', 3, reps: 6, weight: 12),
+        _r('Kettlebell Rack Carry', 3, meters: 30, weight: 16),
+      ]),
+    ];
+
+const _seedVersion = 3;
 
 class Store extends ChangeNotifier {
   List<Exercise> exercises = [];
@@ -114,26 +159,72 @@ class Store extends ChangeNotifier {
   List<Session> sessions = [];
   late SharedPreferences _prefs;
 
+  /// True when the saved data could not be read at start. A copy is kept on the phone.
+  bool damaged = false;
+
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
+    damaged = false;
     final raw = _prefs.getString('data');
-    if (raw == null) {
-      exercises = _seedExercises();
-      routines = _seedRoutines();
-      _prefs.setInt('seedVersion', 2);
+    if (raw != null) {
+      try {
+        _use(AppData.fromJson(jsonDecode(raw)));
+      } catch (_) {
+        await _prefs.setString('data_damaged', raw);
+        damaged = true;
+      }
+    }
+    if (raw == null || damaged) {
+      _use(AppData(_seedExercises(), _seedRoutines(), []));
+      _prefs.setInt('seedVersion', _seedVersion);
       save();
       return;
     }
-    final j = jsonDecode(raw);
-    exercises = (j['exercises'] as List).map((e) => Exercise.fromJson(e)).toList();
-    routines = (j['routines'] as List).map((e) => Routine.fromJson(e)).toList();
-    sessions = (j['sessions'] as List).map((e) => Session.fromJson(e)).toList();
-    if ((_prefs.getInt('seedVersion') ?? 1) < 2) {
-      _migrateV2();
-      _prefs.setInt('seedVersion', 2);
+    final seeded = _prefs.getInt('seedVersion') ?? 1;
+    if (seeded < _seedVersion) {
+      if (seeded < 2) _migrateV2();
+      _migrateV3();
+      _prefs.setInt('seedVersion', _seedVersion);
       save();
     }
   }
+
+  AppData get data => AppData(exercises, routines, sessions);
+
+  void _use(AppData d) {
+    exercises = d.exercises;
+    routines = d.routines;
+    sessions = d.sessions;
+  }
+
+  // ---- backup ----
+
+  /// Replaces everything with the backup. What was there before is kept for [undoRestore].
+  Future<void> restore(Backup b) async {
+    await _prefs.setString('data_before_restore', jsonEncode(data.toJson()));
+    _use(b.data);
+    save();
+  }
+
+  bool get canUndoRestore => _prefs.containsKey('data_before_restore');
+
+  Future<void> undoRestore() async {
+    final raw = _prefs.getString('data_before_restore');
+    if (raw == null) return;
+    _use(AppData.fromJson(jsonDecode(raw)));
+    save();
+    await _prefs.remove('data_before_restore');
+    notifyListeners();
+  }
+
+  String? setting(String key) => _prefs.getString('set_$key');
+  Future<void> setSetting(String key, String? value) async {
+    value == null ? await _prefs.remove('set_$key') : await _prefs.setString('set_$key', value);
+    notifyListeners();
+  }
+
+  /// Goes up with every change, so the automatic backup knows when there is something new.
+  int changes = 0;
 
   /// Version 2: Farmer's Carry becomes weight + distance, and the four program
   /// routines use the top of each range.
@@ -160,15 +251,17 @@ class Store extends ChangeNotifier {
     routines.insertAll(0, _seedRoutines());
   }
 
+  /// Version 3: adds the kettlebell exercises and routines. Nothing of yours is changed.
+  void _migrateV3() {
+    final have = {for (final e in exercises) e.id};
+    exercises.addAll(_seedExercises().where((e) => !have.contains(e.id)));
+    final haveRoutines = {for (final r in routines) r.id};
+    routines.addAll(_kettlebellRoutines().where((r) => !haveRoutines.contains(r.id)));
+  }
+
   void save() {
-    _prefs.setString(
-      'data',
-      jsonEncode({
-        'exercises': exercises.map((e) => e.toJson()).toList(),
-        'routines': routines.map((e) => e.toJson()).toList(),
-        'sessions': sessions.map((e) => e.toJson()).toList(),
-      }),
-    );
+    _prefs.setString('data', jsonEncode(data.toJson()));
+    changes++;
     notifyListeners();
   }
 
@@ -201,8 +294,27 @@ class Store extends ChangeNotifier {
     save();
   }
 
+  /// The exercises you can see and pick.
+  Iterable<Exercise> get visibleExercises => exercises.where((e) => !e.hidden);
+
+  int workoutsWith(Exercise e) => sessions.where((s) => s.items.any((i) => i.exerciseId == e.id)).length;
+  int routinesWith(Exercise e) => routines.where((r) => r.items.any((i) => i.exerciseId == e.id)).length;
+
+  /// Removes one of your own exercises. If a workout or routine uses it, it only leaves the
+  /// list, so your history stays complete.
+  void deleteExercise(Exercise e) {
+    if (workoutsWith(e) > 0 || routinesWith(e) > 0) {
+      e.hidden = true;
+    } else {
+      exercises.remove(e);
+    }
+    save();
+  }
+
   /// Heaviest weight of the most recent earlier session where this exercise was done.
-  double lastWeight(String exId, DateTime before) {
+  double lastWeight(String exId, DateTime before) => _lastDone(exId, before)?.weight ?? 0;
+
+  ({double weight, DateTime when})? _lastDone(String exId, DateTime before) {
     Session? best;
     for (final o in sessions) {
       if (!o.date.isBefore(before)) continue;
@@ -210,7 +322,7 @@ class Store extends ChangeNotifier {
       if (!did) continue;
       if (best == null || o.date.isAfter(best.date)) best = o;
     }
-    if (best == null) return 0;
+    if (best == null) return null;
     var w = 0.0;
     for (final i in best.items) {
       if (i.exerciseId != exId) continue;
@@ -218,7 +330,18 @@ class Store extends ChangeNotifier {
         if (l.done && l.weight > w) w = l.weight;
       }
     }
-    return w;
+    // a session can be planned ahead or filled in later, so the later of the two times counts
+    final c = best.created;
+    return (weight: w, when: c != null && c.isAfter(best.date) ? c : best.date);
+  }
+
+  /// The weight a routine starts with: what you lifted last time, unless you have changed
+  /// the weight in the routine since then.
+  double startWeight(RoutineItem it, DateTime day) {
+    final last = _lastDone(it.exerciseId, day);
+    final edited = it.weightEdited;
+    if (edited != null && (last == null || edited.isAfter(last.when))) return it.weight;
+    return last != null && last.weight > 0 ? last.weight : it.weight;
   }
 
   /// Every session where this exercise has ticked sets, oldest first.
@@ -239,12 +362,12 @@ class Store extends ChangeNotifier {
 
   Session sessionFromRoutine(Routine r, DateTime date) {
     final d = DateTime(date.year, date.month, date.day);
-    return Session(id: newId(), date: d, name: r.name, items: [
+    return Session(id: newId(), date: d, created: DateTime.now(), name: r.name, items: [
       for (final it in r.items)
         SessionExercise(it.exerciseId, [
           for (var i = 0; i < it.sets; i++)
             SetLog(
-              weight: lastWeight(it.exerciseId, d) > 0 ? lastWeight(it.exerciseId, d) : it.weight,
+              weight: startWeight(it, d),
               reps: it.reps,
               secs: it.secs,
               meters: it.meters,
@@ -256,6 +379,7 @@ class Store extends ChangeNotifier {
   /// True if a finished set in this exercise beats everything done before.
   bool isPR(Session s, SessionExercise it) {
     final type = ex(it.exerciseId).type;
+    if (type == ExType.bodyweightPlus) return _isPlusPR(s, it);
     double val(SetLog l) => switch (type) {
           ExType.weighted || ExType.bodyweightPlus || ExType.carry => l.weight,
           ExType.bodyweight => l.reps.toDouble(),
@@ -273,5 +397,19 @@ class Store extends ChangeNotifier {
       }
     }
     return it.sets.any((l) => l.done && val(l) > best && val(l) > 0);
+  }
+
+  /// Pull-ups, dips and similar: more added weight than ever, or more reps than ever with at
+  /// least that much weight. So plain bodyweight sets can earn a PR too.
+  bool _isPlusPR(Session s, SessionExercise it) {
+    final before = [
+      for (final o in sessions)
+        if (o != s && !o.date.isAfter(s.date))
+          for (final i in o.items)
+            if (i.exerciseId == it.exerciseId)
+              for (final l in i.sets)
+                if (l.done && l.reps > 0) l,
+    ];
+    return it.sets.any((l) => l.done && l.reps > 0 && !before.any((b) => b.weight >= l.weight && b.reps >= l.reps));
   }
 }

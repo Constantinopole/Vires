@@ -1,7 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'alarm.dart';
+import 'autobackup.dart';
+import 'backup.dart';
+import 'phone.dart';
 import 'screens.dart';
+import 'store.dart';
+
+/// Set by the build, for example 3.0.12.
+const appVersion = String.fromEnvironment('VIRES_VERSION', defaultValue: 'test build');
 
 const _channel = MethodChannel('vires/icon');
 
@@ -20,14 +27,28 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObserver {
   String current = 'Shield';
   bool? custom;
+  bool? allowed; // may timers ring when the phone is locked?
+  bool busy = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _load(); // back from Android's settings
   }
 
   Future<void> _load() async {
@@ -36,8 +57,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       icon = await _channel.invokeMethod<String>('get');
     } catch (_) {}
+    final may = await alertsAllowed();
     if (!mounted) return;
     setState(() {
+      allowed = may;
       custom = has;
       current = icon ?? 'Shield';
     });
@@ -58,11 +81,136 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  // ---- your data ----
+
+  /// Runs one file job at a time and says what happened.
+  Future<void> _job(Future<String?> Function() work) async {
+    if (busy) return;
+    setState(() => busy = true);
+    String? message;
+    try {
+      message = await work();
+    } on FormatException catch (e) {
+      message = e.message;
+    } catch (_) {
+      message = 'That did not work. Try another place or file.';
+    }
+    if (!mounted) return;
+    setState(() => busy = false);
+    if (message != null) _say(message);
+  }
+
+  Future<void> _backUp() => _job(() async {
+        final now = DateTime.now();
+        final ok = await saveFile('vires-backup-${dayStamp(now)}.json', 'application/json', writeBackup(store.data, now));
+        return ok ? 'Backup saved.' : null;
+      });
+
+  Future<void> _exportCsv() => _job(() async {
+        final ok = await saveFile('vires-workouts-${dayStamp(DateTime.now())}.csv', 'text/csv', writeCsv(store.data));
+        return ok ? 'Spreadsheet file saved.' : null;
+      });
+
+  Future<void> _restore() => _job(() async {
+        final text = await openFile();
+        if (text == null) return null;
+        final b = readBackup(text);
+        if (!mounted) return null;
+        final yes = await confirm(
+          context,
+          'This backup is from ${_when(b.savedAt)} and has ${_count(b.data)}.\n\n'
+          'It replaces what is in the app now: ${_count(store.data)}.',
+          action: 'Restore',
+        );
+        if (!yes) return null;
+        await store.restore(b);
+        return 'Backup restored.';
+      });
+
+  Future<void> _undo() => _job(() async {
+        if (!await confirm(context, 'Go back to what you had before the last restore? Changes made since then are lost.',
+            action: 'Go back')) {
+          return null;
+        }
+        await store.undoRestore();
+        return 'Your earlier data is back.';
+      });
+
+  Future<void> _chooseFolder() => _job(() async {
+        if (await autoBackup.choose()) return 'Automatic backup is on.';
+        return autoBackup.error != null ? 'Vires could not write to that folder. Choose another one.' : null;
+      });
+
+  String _when(DateTime d) => '${d.day}/${d.month}/${d.year} ${two(d.hour)}:${two(d.minute)}';
+
+  String _count(AppData d) {
+    final w = d.sessions.length, r = d.routines.length;
+    return '$w ${w == 1 ? 'workout' : 'workouts'} and $r ${r == 1 ? 'routine' : 'routines'}';
+  }
+
+  Widget _heading(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+        child: Text(text, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: accent)),
+      );
+
+  Widget _dataCard() => ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final on = autoBackup.folder != null, last = autoBackup.last, failed = autoBackup.error != null;
+          return softCard(
+            child: Column(children: [
+              ListTile(
+                leading: const Icon(Icons.save_alt),
+                title: const Text('Back up now'),
+                subtitle: const Text('Saves everything to a file. Keep one off this phone, for example in a cloud app.'),
+                onTap: busy ? null : _backUp,
+              ),
+              ListTile(
+                leading: const Icon(Icons.settings_backup_restore),
+                title: const Text('Restore a backup'),
+                subtitle: const Text('Shows what is in the file before anything changes.'),
+                onTap: busy ? null : _restore,
+              ),
+              if (store.canUndoRestore)
+                ListTile(
+                  leading: const Icon(Icons.undo),
+                  title: const Text('Undo the last restore'),
+                  onTap: busy ? null : _undo,
+                ),
+              ListTile(
+                leading: Icon(failed ? Icons.warning_amber_rounded : Icons.folder_outlined,
+                    color: failed ? const Color(0xFFB45309) : null),
+                title: Text(on ? 'Automatic backup to ${autoBackup.folderName}' : 'Automatic backup'),
+                subtitle: Text(!on
+                    ? 'Off. Tap to choose a folder. Vires then writes one file a day there and keeps the last 14.'
+                    : failed
+                        ? 'The last backup failed. Tap to choose the folder again.'
+                        : last == null
+                            ? 'On.'
+                            : 'Last backup ${_when(last)}. Tap to change the folder.'),
+                trailing: on
+                    ? TextButton(onPressed: busy ? null : autoBackup.turnOff, child: const Text('Turn off'))
+                    : null,
+                onTap: busy ? null : _chooseFolder,
+              ),
+              ListTile(
+                leading: const Icon(Icons.table_chart_outlined),
+                title: const Text('Export for a spreadsheet'),
+                subtitle: const Text('A CSV file with one line per set.'),
+                onTap: busy ? null : _exportCsv,
+              ),
+            ]),
+          );
+        },
+      );
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Settings')),
       body: ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 32), children: [
+        _heading('Your data'),
+        _dataCard(),
         const Padding(
           padding: EdgeInsets.fromLTRB(4, 8, 4, 8),
           child: Text('App icon', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: accent)),
@@ -140,8 +288,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(width: 8),
                 TextButton(onPressed: stopRing, child: const Text('Stop')),
               ]),
+              if (allowed == false) ...[
+                const Divider(height: 28),
+                const Text('Android is blocking timer alerts, so timers may stay silent when the phone is locked.',
+                    style: TextStyle(fontSize: 13)),
+                TextButton(
+                  onPressed: () async {
+                    if (!await askForAlerts()) await openAlertSettings();
+                    _load();
+                  },
+                  child: const Text('Allow alerts'),
+                ),
+              ],
             ]),
           ),
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 16),
+          child: Text('Vires $appVersion', textAlign: TextAlign.center, style: TextStyle(color: greyText, fontSize: 13)),
         ),
       ]),
     );

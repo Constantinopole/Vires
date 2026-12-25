@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
 import 'alarm.dart';
+import 'phone.dart';
 import 'screens.dart';
 
 String clock(int s) {
@@ -45,18 +46,33 @@ class _ExerciseTimerSheetState extends State<ExerciseTimerSheet> {
   int get _shown => _counting ? max(0, widget.target - _elapsed) : _elapsed;
   bool get _finished => _counting && _elapsed >= widget.target;
 
+  /// When the countdown reaches zero. Null for a stopwatch, or while paused.
+  DateTime? get _due =>
+      _counting && _startedAt != null ? _startedAt!.add(Duration(seconds: widget.target) - _before) : null;
+
+  @override
+  void initState() {
+    super.initState();
+    alerts.add(this, () {
+      final due = _due;
+      return [if (due != null) (at: due, text: '${widget.title}: time is up')];
+    });
+  }
+
   void _start() {
     if (_finished) return;
+    if (_counting) askForAlerts();
     _startedAt = DateTime.now();
     _tick?.cancel();
     _tick = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (!mounted) return;
       if (_finished && !_alerted) {
         _alerted = true;
+        final ring = alerts.appShouldRing(_due!);
         _before = Duration(seconds: widget.target);
         _startedAt = null;
         _tick?.cancel();
-        ringAndVibrate();
+        if (ring) ringAndVibrate();
       }
       setState(() {});
     });
@@ -94,6 +110,7 @@ class _ExerciseTimerSheetState extends State<ExerciseTimerSheet> {
 
   @override
   void dispose() {
+    alerts.remove(this);
     _tick?.cancel();
     super.dispose();
   }
