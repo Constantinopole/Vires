@@ -1,0 +1,21 @@
+# The Android project is created fresh by the build, so it is never committed
+/app/
+
+# Flutter and Dart
+.dart_tool/
+.flutter-plugins-dependencies
+build/
+
+# Built apps and signing keys
+*.apk
+*.aab
+*.jks
+*.keystore
+key.properties
+
+# Editors and systems
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
