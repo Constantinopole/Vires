@@ -66,8 +66,9 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     });
   }
 
-  void _say(String msg) =>
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 4)));
+  void _say(String msg) => ScaffoldMessenger.of(context)
+    ..clearSnackBars() // show the newest message at once, not after the older ones
+    ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 4)));
 
   Future<void> _choose(String id) async {
     try {

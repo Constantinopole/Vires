@@ -80,6 +80,7 @@ jobs:
           cd app
           flutter build apk --release --build-name "$VERSION" --build-number "${{ github.run_number }}" --dart-define "VIRES_VERSION=$VERSION"
           cp build/app/outputs/flutter-apk/app-release.apk "../Vires-$VERSION.apk"
+          "$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)" dump badging "../Vires-$VERSION.apk" | grep -E "^(package|uses-permission|launchable)"
 
       # The key lives in the repository's secrets. tools/make_signing_key.sh creates it.
       - name: Sign with the permanent key
