@@ -64,15 +64,18 @@ int? _parseRest(String? s) {
 }
 
 Exercise _findOrCreate(String name, String unit, bool hasWeight, ImportResult res) {
-  final i = store.exercises.indexWhere((e) => e.name.toLowerCase() == name.toLowerCase() || e.id == slug(name));
-  if (i >= 0) return store.exercises[i];
+  // The names decide. (Ids only keep a-z and 0-9, so names in other alphabets all looked the same.)
+  final key = nameKey(name);
+  var i = store.exercises.indexWhere((e) => !e.hidden && nameKey(e.name) == key);
+  if (i < 0) i = store.exercises.indexWhere((e) => nameKey(e.name) == key);
+  if (i >= 0) return store.exercises[i]..hidden = false;
   final type = switch (unit) {
     'min' => ExType.cardio,
     's' || 'sec' => ExType.timed,
     'm' => ExType.carry,
     _ => hasWeight ? ExType.weighted : ExType.bodyweight,
   };
-  final e = Exercise(id: slug(name), name: name, category: 'Other', type: type);
+  final e = Exercise(id: newId(), name: name, category: 'Other', type: type);
   store.exercises.add(e);
   res.newExercises++;
   return e;

@@ -1,13 +1,15 @@
 """Prepares the Android project that `flutter create` made for Vires:
    - app name and icon
    - the 5 switchable launcher icons (activity aliases)
-   - the Kotlin code that switches them
+   - the Kotlin code in android_overlay/kotlin (icon switch, files, timer alarms)
+   - the permissions and receiver that the timer alarms need
    - assets entry in pubspec.yaml
 Usage: python3 android_setup.py <flutter project folder>"""
 import pathlib
 import re
 import sys
 
+HERE = pathlib.Path(__file__).resolve().parent
 proj = pathlib.Path(sys.argv[1])
 ICONS = ["Shield", "David", "Michael", "Crusader", "Lion"]
 
@@ -19,7 +21,7 @@ for g in ("android/app/build.gradle.kts", "android/app/build.gradle"):
         gradle = p.read_text()
         break
 m = re.search(r'namespace\s*=?\s*["\']([\w.]+)["\']', gradle)
-ns = m.group(1) if m else "com.vires.gym_log"
+ns = m.group(1) if m else "com.constantinopole.vires"
 print("package:", ns)
 
 # ---- manifest ----
@@ -50,70 +52,32 @@ for name in ICONS:
             </intent-filter>
         </activity-alias>"""
 assert "</activity>" in t
-t = t.replace("</activity>", "</activity>" + aliases, 1)
+alarm = f"""
+        <receiver
+            android:name="{ns}.TimerAlarm"
+            android:exported="false"/>"""
+t = t.replace("</activity>", "</activity>" + aliases + alarm, 1)
+
+# lets a timer ring on time when the phone is locked
+permissions = """
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM"/>
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
+"""
+t, n = re.subn(r"(<manifest[^>]*>)", lambda m: m.group(1) + permissions, t, count=1)
+assert n == 1, "manifest tag not found"
 mp.write_text(t)
 
-# ---- Kotlin: lets the app switch its own icon ----
-KOTLIN = """package __NS__
-
-import android.content.ComponentName
-import android.content.pm.PackageManager
-import io.flutter.embedding.android.FlutterActivity
-import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.MethodChannel
-
-class MainActivity : FlutterActivity() {
-    private val names = listOf("Shield", "David", "Michael", "Crusader", "Lion")
-
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vires/icon").setMethodCallHandler { call, result ->
-            when (call.method) {
-                "get" -> result.success(current())
-                "set" -> {
-                    val name = call.argument<String>("name")
-                    if (name != null && names.contains(name)) {
-                        select(name)
-                        result.success(null)
-                    } else {
-                        result.error("bad_name", "Unknown icon", null)
-                    }
-                }
-                else -> result.notImplemented()
-            }
-        }
-    }
-
-    private fun component(name: String) = ComponentName(packageName, "__NS__.Icon" + name)
-
-    private fun isOn(name: String): Boolean {
-        return when (packageManager.getComponentEnabledSetting(component(name))) {
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED -> false
-            else -> name == "Shield"
-        }
-    }
-
-    private fun current(): String = names.firstOrNull { isOn(it) } ?: "Shield"
-
-    private fun select(name: String) {
-        packageManager.setComponentEnabledSetting(
-            component(name), PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
-        for (other in names) {
-            if (other != name) {
-                packageManager.setComponentEnabledSetting(
-                    component(other), PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
-            }
-        }
-    }
-}
-"""
+# ---- Kotlin: app icon, files and timer alarms ----
 srcdir = proj / "android/app/src/main"
 for f in list(srcdir.rglob("MainActivity.*")):
     f.unlink()
-kt = srcdir / "kotlin" / pathlib.Path(*ns.split(".")) / "MainActivity.kt"
-kt.parent.mkdir(parents=True, exist_ok=True)
-kt.write_text(KOTLIN.replace("__NS__", ns))
+kotlin = srcdir / "kotlin" / pathlib.Path(*ns.split("."))
+kotlin.mkdir(parents=True, exist_ok=True)
+for f in sorted((HERE.parent / "android_overlay/kotlin").glob("*.kt")):
+    (kotlin / f.name).write_text(f.read_text().replace("__NS__", ns))
+    print("added", f.name)
 
 # ---- pubspec: register the pictures and sounds ----
 pp = proj / "pubspec.yaml"

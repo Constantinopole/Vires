@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'autobackup.dart';
 import 'screens.dart';
 import 'store.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await store.init();
+  autoBackup.start();
   runApp(const GymApp());
 }
 

@@ -1,11 +1,27 @@
 name: Build APK
 
+# Every run gets its own version number: 3.0.<run number>. Keep this file's name, because
+# GitHub starts counting from 1 again for a new file, and Android refuses lower numbers.
+
 on:
   workflow_dispatch:
+    inputs:
+      notes:
+        description: What is new in this version? (optional)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  VERSION: 3.0.${{ github.run_number }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
     steps:
       - uses: actions/checkout@v4
 
@@ -21,16 +37,28 @@ jobs:
 
       - name: Create the Android project and add the Vires code
         run: |
-          flutter create --platforms=android --project-name gym_log --org com.vires app
-          rm -rf app/lib app/assets
+          # these two names make the app's identity, com.constantinopole.vires: never change them
+          flutter create --platforms=android --project-name vires --org com.constantinopole app
+          rm -rf app/lib app/assets app/test
           cp -r lib app/lib
+          cp -r test app/test
           cp -r assets app/assets
           mkdir -p app/assets/sounds
-          if [ -f timer.mp3 ]; then cp timer.mp3 app/assets/sounds/timer.mp3; echo "Custom timer sound added"; fi
           cp -r android_overlay/res/. app/android/app/src/main/res/
+          if [ -f timer.mp3 ]; then
+            cp timer.mp3 app/assets/sounds/timer.mp3
+            cp timer.mp3 app/android/app/src/main/res/raw/timer_sound.mp3
+            echo "Custom timer sound added"
+          fi
           cd app
           flutter pub add table_calendar shared_preferences fl_chart flutter_ringtone_player vibration audioplayers
           python3 ../tools/android_setup.py .
+
+      - name: Check the code and run the tests
+        run: |
+          cd app
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
 
       - name: Force compileSdk 35 on all plugins
         run: |
@@ -50,9 +78,53 @@ jobs:
       - name: Build the APK
         run: |
           cd app
-          flutter build apk --release
+          flutter build apk --release --build-name "$VERSION" --build-number "${{ github.run_number }}" --dart-define "VIRES_VERSION=$VERSION"
+          cp build/app/outputs/flutter-apk/app-release.apk "../Vires-$VERSION.apk"
+          "$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)" dump badging "../Vires-$VERSION.apk" | grep -E "^(package|uses-permission|launchable)"
+
+      # The key lives in the repository's secrets. tools/make_signing_key.sh creates it.
+      - name: Sign with the permanent key
+        id: sign
+        env:
+          VIRES_KEY: ${{ secrets.VIRES_KEY }}
+          VIRES_KEY_PASSWORD: ${{ secrets.VIRES_KEY_PASSWORD }}
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          if [ -z "$VIRES_KEY" ] || [ -z "$VIRES_KEY_PASSWORD" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No signing key yet, so this is only a test build. Later versions cannot update it."
+            mv "Vires-$VERSION.apk" "Vires-$VERSION-test.apk"
+          else
+            KEY_FILE="$RUNNER_TEMP/vires.p12"
+            trap 'rm -f "$KEY_FILE"' EXIT
+            (umask 077; printf '%s' "$VIRES_KEY" | base64 -d > "$KEY_FILE")
+            "$APKSIGNER" sign --ks "$KEY_FILE" --ks-type PKCS12 --ks-pass env:VIRES_KEY_PASSWORD "Vires-$VERSION.apk"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          fi
+          rm -f ./*.idsig
+          "$APKSIGNER" verify --print-certs ./Vires-*.apk | grep SHA-256 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
           name: Vires-apk
-          path: app/build/app/outputs/flutter-apk/app-release.apk
+          path: Vires-*.apk
+
+  # Obtainium looks at the releases, so only signed builds of main are published.
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Vires-apk
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          gh release create "v$VERSION" "Vires-$VERSION.apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Vires $VERSION" --notes "${NOTES:-New version of Vires.}" --latest
